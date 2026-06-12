@@ -25,8 +25,9 @@ spicetify apply
 
 ## In Spotify
 
-- **Sidebar:** **Mini Player** — connection status and now playing preview.
+- **Sidebar:** **Mini Player** — connection status, now playing preview, and **Save destination** playlist picker.
 - **Bridge:** starts automatically when Spotify opens (you do not need to open the app page for the bridge to run).
+- **Save target:** choose a playlist in the app, or set `savePlaylistUri` in `spotify/config.json` next to the desktop player. Blank = Liked Songs.
 
 ## Requirements
 

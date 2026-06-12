@@ -91,3 +91,35 @@
 .scmp-list li {
   margin-bottom: 0.35rem;
 }
+
+.scmp-save-target {
+  margin: 0 0 0.75rem;
+  font-weight: 600;
+}
+
+.scmp-field {
+  display: block;
+  margin-top: 0.5rem;
+}
+
+.scmp-field-label {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.scmp-select {
+  width: 100%;
+  max-width: 28rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+  font: inherit;
+}
+
+.scmp-hint--error {
+  color: #f59b23;
+}

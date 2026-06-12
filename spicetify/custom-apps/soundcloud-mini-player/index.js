@@ -15,6 +15,142 @@ function readBridgeState() {
   }
 }
 
+async function loadUserPlaylists() {
+  if (!Spicetify.Platform?.RootlistAPI?.getContents) return [];
+
+  const out = [];
+
+  function walk(items) {
+    for (const item of items || []) {
+      if (item.type === 'playlist' && item.uri) {
+        const name =
+          item.name ||
+          item.metadata?.name ||
+          item.metadata?.title ||
+          'Untitled playlist';
+        out.push({ uri: item.uri, name: String(name).trim() || 'Untitled playlist' });
+      } else if (item.type === 'folder' && item.items) {
+        walk(item.items);
+      }
+    }
+  }
+
+  const root = await Spicetify.Platform.RootlistAPI.getContents();
+  walk(root.items);
+  out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  return out;
+}
+
+function SavePlaylistCard() {
+  const [playlists, setPlaylists] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [selectedUri, setSelectedUri] = useState('');
+  const [selectedName, setSelectedName] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function init() {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const list = await loadUserPlaylists();
+        if (cancelled) return;
+        setPlaylists(list);
+
+        const bridge = readBridgeState();
+        const current = bridge?.savePlaylist || {};
+        const currentUri = current.savePlaylistUri || '';
+        setSelectedUri(currentUri);
+        setSelectedName(current.savePlaylistName || '');
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err?.message || 'Could not load playlists.');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    init();
+    const sync = () => {
+      const bridge = readBridgeState();
+      const current = bridge?.savePlaylist || {};
+      setSelectedUri(current.savePlaylistUri || '');
+      setSelectedName(current.savePlaylistName || '');
+    };
+    const id = setInterval(sync, 800);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, []);
+
+  function applySelection(uri, name) {
+    setSelectedUri(uri || '');
+    setSelectedName(name || '');
+    if (typeof globalThis.__soundcloudMiniPlayerSetSavePlaylist === 'function') {
+      globalThis.__soundcloudMiniPlayerSetSavePlaylist(uri || '', name || '');
+    }
+  }
+
+  const saveTargetLabel = selectedUri
+    ? selectedName || selectedUri
+    : 'Liked Songs (default)';
+
+  return react.createElement(
+    'div',
+    { className: 'scmp-card' },
+    react.createElement('h2', null, 'Save destination'),
+    react.createElement(
+      'p',
+      { className: 'scmp-meta' },
+      'Ctrl + Numpad 4 and the mini player save button add the current track here.',
+    ),
+    react.createElement('p', { className: 'scmp-save-target' }, `Current: ${saveTargetLabel}`),
+    loading &&
+      react.createElement('p', { className: 'scmp-hint' }, 'Loading your playlists…'),
+    loadError &&
+      react.createElement('p', { className: 'scmp-hint scmp-hint--error' }, loadError),
+    !loading &&
+      react.createElement(
+        'label',
+        { className: 'scmp-field' },
+        react.createElement('span', { className: 'scmp-field-label' }, 'Playlist'),
+        react.createElement(
+          'select',
+          {
+            className: 'scmp-select',
+            value: selectedUri,
+            onChange: (event) => {
+              const uri = event.target.value;
+              if (!uri) {
+                applySelection('', '');
+                return;
+              }
+              const match = playlists.find((p) => p.uri === uri);
+              applySelection(uri, match ? match.name : '');
+            },
+          },
+          react.createElement('option', { value: '' }, 'Liked Songs (default)'),
+          playlists.map((playlist) =>
+            react.createElement(
+              'option',
+              { key: playlist.uri, value: playlist.uri },
+              playlist.name,
+            ),
+          ),
+        ),
+      ),
+    react.createElement(
+      'p',
+      { className: 'scmp-hint' },
+      'You can also edit spotify/config.json next to the desktop app. Leave savePlaylistUri blank for Liked Songs.',
+    ),
+  );
+}
+
 function StatusPage() {
   const [state, setState] = useState(() => readBridgeState() || { connected: false, track: null });
 
@@ -51,6 +187,7 @@ function StatusPage() {
           'Start the desktop mini player first (npm start or the portable .exe), then restart Spotify if needed.',
         ),
     ),
+    react.createElement(SavePlaylistCard),
     track &&
       react.createElement(
         'div',

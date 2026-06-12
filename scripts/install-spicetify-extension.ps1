@@ -15,6 +15,8 @@ New-Item -ItemType Directory -Force -Path (Split-Path $destDir) | Out-Null
 if (Test-Path $destDir) { Remove-Item -Recurse -Force $destDir }
 Copy-Item -Recurse -Force $srcDir $destDir
 Write-Host "Installed custom app: $destDir"
+Write-Host ""
+Write-Host "IMPORTANT: Restart Spotify completely after spicetify apply for bridge updates to load."
 
 if (Test-Path $legacyExt) {
   Remove-Item -Force $legacyExt

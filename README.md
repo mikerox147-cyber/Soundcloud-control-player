@@ -2,6 +2,9 @@
 
 Open-source Electron mini-player with a WebSocket bridge to a browser extension, desktop audio visualizer, and rotating GIF artwork from a local folder.
 
+**GitHub:** [mikerox147-cyber/Soundcloud-control-player](https://github.com/mikerox147-cyber/Soundcloud-control-player)
+**You can find the exe in release**
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
@@ -41,6 +44,12 @@ If `npm install` fails with `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, fix your corporat
   - `gifRotateMs`: milliseconds before switching to the next GIF (default `10000`).
   - `fallbackLoopMs`: fallback timing for GIF metadata parsing.
   - `durationMsByFile`: optional per-file durations in milliseconds.
+
+- **`spotify/config.json`** (Spicetify / desktop save target)
+  - `savePlaylistUri`: playlist URI, Spotify playlist URL, or playlist ID. Leave blank to save to **Liked Songs**.
+  - `savePlaylistName`: optional display name (used by the Spicetify app UI).
+  - In portable mode, edit the file next to the `.exe`. From source, it lives in the project `spotify/` folder.
+  - You can also pick a playlist in Spotify under sidebar **Mini Player** → **Save destination**.
 
 - **`SOUNDCLOUD_MINI_PLAYER_WS_PORT`**: override bridge port if `8765` is taken.
 

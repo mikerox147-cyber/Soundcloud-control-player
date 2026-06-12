@@ -6,6 +6,7 @@
   const POLL_MS = 1200;
   const MIN_RECONNECT_MS = 800;
   const STATE_KEY = 'soundcloud-mini-player:bridge';
+  const SAVE_PLAYLIST_KEY = 'soundcloud-mini-player:save-playlist';
 
   let ws = null;
   let isConnecting = false;
@@ -14,6 +15,56 @@
   let lastTrackKey = null;
   let lastStableAlbumArt = null;
   let lastSongArtistKey = null;
+  let activeSavePlaylistUri = '';
+  let activeSavePlaylistName = '';
+
+  function normalizePlaylistUri(input) {
+    if (!input) return '';
+    const s = String(input).trim();
+    if (!s) return '';
+    if (s.startsWith('spotify:playlist:')) return s;
+    const urlMatch = s.match(/open\.spotify\.com\/playlist\/([a-zA-Z0-9]+)/i);
+    if (urlMatch) return `spotify:playlist:${urlMatch[1]}`;
+    if (/^[a-zA-Z0-9]{10,}$/.test(s)) return `spotify:playlist:${s}`;
+    return s;
+  }
+
+  function readSavePlaylistConfig() {
+    try {
+      const raw = localStorage.getItem(SAVE_PLAYLIST_KEY);
+      if (!raw) return { savePlaylistUri: '', savePlaylistName: '' };
+      const parsed = JSON.parse(raw);
+      return {
+        savePlaylistUri: normalizePlaylistUri(parsed.savePlaylistUri || ''),
+        savePlaylistName: String(parsed.savePlaylistName || '').trim(),
+      };
+    } catch {
+      return { savePlaylistUri: '', savePlaylistName: '' };
+    }
+  }
+
+  function applySavePlaylistConfig(uri, name) {
+    activeSavePlaylistUri = normalizePlaylistUri(uri);
+    activeSavePlaylistName = String(name || '').trim();
+    const next = {
+      savePlaylistUri: activeSavePlaylistUri,
+      savePlaylistName: activeSavePlaylistName,
+    };
+    try {
+      localStorage.setItem(SAVE_PLAYLIST_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+    publishState({ savePlaylist: next });
+    return next;
+  }
+
+  function resolveSavePlaylistUri(command) {
+    const fromCommand = normalizePlaylistUri(command?.savePlaylistUri || '');
+    if (fromCommand) return fromCommand;
+    if (activeSavePlaylistUri) return activeSavePlaylistUri;
+    return readSavePlaylistConfig().savePlaylistUri;
+  }
 
   function publishState(patch) {
     const prev = globalThis.__soundcloudMiniPlayerBridge || {};
@@ -21,10 +72,17 @@
       wsUrl: WS_URL,
       connected: false,
       track: null,
+      savePlaylist: {
+        savePlaylistUri: activeSavePlaylistUri,
+        savePlaylistName: activeSavePlaylistName,
+      },
       ...prev,
       ...patch,
       updatedAt: Date.now(),
     };
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'savePlaylist')) {
+      next.savePlaylist = patch.savePlaylist;
+    }
     globalThis.__soundcloudMiniPlayerBridge = next;
     try {
       localStorage.setItem(STATE_KEY, JSON.stringify(next));
@@ -33,11 +91,57 @@
     }
   }
 
+  const bootConfig = readSavePlaylistConfig();
+  activeSavePlaylistUri = bootConfig.savePlaylistUri;
+  activeSavePlaylistName = bootConfig.savePlaylistName;
   publishState({ connected: false, track: null });
 
+  function notify(message, isError) {
+    try {
+      if (typeof Spicetify?.showNotification === 'function') {
+        Spicetify.showNotification(message, isError);
+      }
+    } catch {
+      /* ignore */
+    }
+    console.log('[SoundCloud Mini Player]', message);
+  }
+
+  function sendSpotifyConfigToDesktop(uri, name) {
+    const payload = {
+      type: 'spotify-config',
+      savePlaylistUri: normalizePlaylistUri(uri),
+      savePlaylistName: String(name || '').trim(),
+      timestamp: Date.now(),
+    };
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function requestSpotifyConfigFromDesktop() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: 'request-spotify-config', timestamp: Date.now() }));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  globalThis.__soundcloudMiniPlayerSetSavePlaylist = (uri, name) => {
+    const next = applySavePlaylistConfig(uri, name);
+    sendSpotifyConfigToDesktop(next.savePlaylistUri, next.savePlaylistName);
+    return next;
+  };
+
   function waitForSpicetify() {
-    if (!globalThis.Spicetify?.Player) {
-      setTimeout(waitForSpicetify, 200);
+    const playerReady = !!globalThis.Spicetify?.Player;
+    const playlistApiReady = !!globalThis.Spicetify?.Platform?.PlaylistAPI?.add;
+    if (!playerReady || !playlistApiReady) {
+      setTimeout(waitForSpicetify, 250);
       return;
     }
     main();
@@ -112,6 +216,71 @@
     }
   }
 
+  function getCurrentTrackItem() {
+    try {
+      return Spicetify.Player.data?.item || Spicetify.Player.origin?._state?.item || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function addTrackToPlaylist(playlistUri, trackUri) {
+    const normalizedPlaylist = normalizePlaylistUri(playlistUri);
+    const normalizedTrack = String(trackUri || '').trim();
+    if (!normalizedPlaylist || !normalizedTrack) {
+      throw new Error('Missing playlist or track URI');
+    }
+
+    if (Spicetify.Platform?.PlaylistAPI?.add) {
+      await Spicetify.Platform.PlaylistAPI.add(
+        normalizedPlaylist,
+        [normalizedTrack],
+        { after: 'end' },
+      );
+      return;
+    }
+
+    if (Spicetify.CosmosAsync?.post) {
+      const playlistId = normalizedPlaylist.replace(/^spotify:playlist:/, '');
+      await Spicetify.CosmosAsync.post(
+        `https://api.spotify.com/v1/playlists/${playlistId}/tracks`,
+        { uris: [normalizedTrack] },
+      );
+      return;
+    }
+
+    throw new Error('No playlist API available');
+  }
+
+  async function saveCurrentTrack(command) {
+    const playlistUri = resolveSavePlaylistUri(command);
+
+    if (!playlistUri) {
+      if (typeof Spicetify.Player.toggleHeart === 'function') {
+        Spicetify.Player.toggleHeart();
+        notify('Saved to Liked Songs');
+      }
+      return;
+    }
+
+    const item = getCurrentTrackItem();
+    const trackUri = item?.uri || item?.metadata?.uri;
+    if (!trackUri) {
+      notify('No track is playing', true);
+      return;
+    }
+
+    const label = activeSavePlaylistName || playlistUri;
+
+    try {
+      await addTrackToPlaylist(playlistUri, trackUri);
+      notify(`Added to ${label}`);
+    } catch (err) {
+      console.error('[SoundCloud Mini Player] save failed:', err);
+      notify(`Could not add to ${label}`, true);
+    }
+  }
+
   function sendTrackInfo() {
     const track = getTrackInfo();
     publishState({ track });
@@ -125,6 +294,17 @@
     } catch {
       /* ignore */
     }
+  }
+
+  function handleIncomingMessage(raw) {
+    if (!raw || typeof raw !== 'object') return;
+
+    if (raw.type === 'spotify-config') {
+      applySavePlaylistConfig(raw.savePlaylistUri, raw.savePlaylistName);
+      return;
+    }
+
+    handleCommand(raw);
   }
 
   function handleCommand(command) {
@@ -148,10 +328,8 @@
           Spicetify.Player.back();
           break;
         case 'like':
-          if (typeof Spicetify.Player.toggleHeart === 'function') {
-            Spicetify.Player.toggleHeart();
-          }
-          break;
+          saveCurrentTrack(command).finally(() => setTimeout(sendTrackInfo, 300));
+          return;
         default:
           break;
       }
@@ -176,13 +354,14 @@
         connectionRetryCount = 0;
         lastTrackKey = null;
         publishState({ connected: true });
+        requestSpotifyConfigFromDesktop();
         sendTrackInfo();
         setTimeout(sendTrackInfo, 500);
       };
 
       ws.onmessage = (event) => {
         try {
-          handleCommand(JSON.parse(event.data));
+          handleIncomingMessage(JSON.parse(event.data));
         } catch {
           /* ignore */
         }

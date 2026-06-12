@@ -45,6 +45,24 @@ const getAppBasePath = () => {
 
 const GIFS_DIR = path.join(getAppBasePath(), 'gifs');
 const GIF_CONFIG_PATH = path.join(GIFS_DIR, 'config.json');
+const SPOTIFY_DIR = path.join(getAppBasePath(), 'spotify');
+const SPOTIFY_CONFIG_PATH = path.join(SPOTIFY_DIR, 'config.json');
+
+const DEFAULT_SPOTIFY_CONFIG = {
+  savePlaylistUri: '',
+  savePlaylistName: '',
+};
+
+function normalizePlaylistUri(input) {
+  if (!input) return '';
+  const s = String(input).trim();
+  if (!s) return '';
+  if (s.startsWith('spotify:playlist:')) return s;
+  const urlMatch = s.match(/open\.spotify\.com\/playlist\/([a-zA-Z0-9]+)/i);
+  if (urlMatch) return `spotify:playlist:${urlMatch[1]}`;
+  if (/^[a-zA-Z0-9]{10,}$/.test(s)) return `spotify:playlist:${s}`;
+  return s;
+}
 
 function resolveAppIconPath() {
   const candidates = [
@@ -90,6 +108,60 @@ function readGifConfig() {
     console.warn('gifs/config.json:', e.message);
     return {};
   }
+}
+
+function ensureSpotifyDirectory() {
+  if (!fs.existsSync(SPOTIFY_DIR)) {
+    try {
+      fs.mkdirSync(SPOTIFY_DIR, { recursive: true });
+      if (!fs.existsSync(SPOTIFY_CONFIG_PATH)) {
+        fs.writeFileSync(SPOTIFY_CONFIG_PATH, JSON.stringify(DEFAULT_SPOTIFY_CONFIG, null, 2));
+      }
+      console.log(`Created Spotify config directory at: ${SPOTIFY_DIR}`);
+    } catch (err) {
+      console.warn('Failed to create Spotify config directory:', err.message);
+    }
+  } else if (!fs.existsSync(SPOTIFY_CONFIG_PATH)) {
+    try {
+      fs.writeFileSync(SPOTIFY_CONFIG_PATH, JSON.stringify(DEFAULT_SPOTIFY_CONFIG, null, 2));
+    } catch (err) {
+      console.warn('Failed to create spotify/config.json:', err.message);
+    }
+  }
+}
+
+function readSpotifyConfig() {
+  ensureSpotifyDirectory();
+  if (!fs.existsSync(SPOTIFY_CONFIG_PATH)) return { ...DEFAULT_SPOTIFY_CONFIG };
+  try {
+    const raw = JSON.parse(fs.readFileSync(SPOTIFY_CONFIG_PATH, 'utf8'));
+    return {
+      savePlaylistUri: normalizePlaylistUri(raw.savePlaylistUri || ''),
+      savePlaylistName: typeof raw.savePlaylistName === 'string' ? raw.savePlaylistName.trim() : '',
+    };
+  } catch (e) {
+    console.warn('spotify/config.json:', e.message);
+    return { ...DEFAULT_SPOTIFY_CONFIG };
+  }
+}
+
+function writeSpotifyConfig(patch) {
+  ensureSpotifyDirectory();
+  const current = readSpotifyConfig();
+  const next = {
+    savePlaylistUri:
+      patch.savePlaylistUri != null
+        ? normalizePlaylistUri(patch.savePlaylistUri)
+        : current.savePlaylistUri,
+    savePlaylistName:
+      patch.savePlaylistName != null ? String(patch.savePlaylistName).trim() : current.savePlaylistName,
+  };
+  try {
+    fs.writeFileSync(SPOTIFY_CONFIG_PATH, JSON.stringify(next, null, 2));
+  } catch (err) {
+    console.warn('Failed to write spotify/config.json:', err.message);
+  }
+  return next;
 }
 
 /** Sum Graphic Control Extension delays (GIF89a) — one full loop for typical GIFs. */
@@ -220,8 +292,37 @@ const GLOBAL_HOTKEYS = [
   { accelerator: 'Control+num4', action: 'like' },
 ];
 
+function sendSpotifyConfigToBridge() {
+  const cfg = readSpotifyConfig();
+  const payload = {
+    type: 'spotify-config',
+    savePlaylistUri: cfg.savePlaylistUri,
+    savePlaylistName: cfg.savePlaylistName,
+    timestamp: Date.now(),
+  };
+  if (ws && ws.readyState === READY_OPEN) {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch (err) {
+      console.error('WebSocket config send failed:', err.message);
+    }
+  } else {
+    outgoingQueue.push(payload);
+    if (!ws || ws.readyState !== READY_CONNECTING) {
+      connectBridge();
+    }
+  }
+}
+
 function sendBridgeCommand(action) {
   const command = { action, timestamp: Date.now() };
+  if (action === 'like') {
+    const cfg = readSpotifyConfig();
+    if (cfg.savePlaylistUri) {
+      command.savePlaylistUri = cfg.savePlaylistUri;
+      if (cfg.savePlaylistName) command.savePlaylistName = cfg.savePlaylistName;
+    }
+  }
   if (ws && ws.readyState === READY_OPEN) {
     try {
       ws.send(JSON.stringify(command));
@@ -307,12 +408,24 @@ function connectBridge() {
   ws.on('open', () => {
     console.log('Electron connected to bridge (port 8765)');
     pushConnectionStatus(true);
+    sendSpotifyConfigToBridge();
     flushOutgoingQueue();
   });
 
   ws.on('message', (data) => {
     try {
       const message = JSON.parse(data);
+      if (message && message.type === 'request-spotify-config') {
+        sendSpotifyConfigToBridge();
+        return;
+      }
+      if (message && message.type === 'spotify-config') {
+        writeSpotifyConfig({
+          savePlaylistUri: message.savePlaylistUri,
+          savePlaylistName: message.savePlaylistName,
+        });
+        return;
+      }
       if (message && typeof message === 'object') {
         lastBridgeTrack = {
           isPlaying: !!message.isPlaying,
@@ -467,6 +580,7 @@ app.whenReady().then(() => {
     app.setAppUserModelId('com.soundcloud.miniplayer.app');
   }
   ensureGifsDirectory();
+  ensureSpotifyDirectory();
   startSoundcloudMiniPlayerBridge();
   ensureSoundCloudCdnReferer();
   // Auto-grant desktop capture with loopback audio for bass visualizer.
